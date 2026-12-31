@@ -1,209 +1,125 @@
 # Low-Latency Lock-Free SPSC Queue
 
-**A C++20 implementation and performance study of a cache-aware, lock-free Single-Producer Single-Consumer (SPSC) ring buffer.**
-
-Exploring modern C++ concurrency, atomic synchronization, memory ordering, cache coherence, false sharing, and hardware-aware performance optimization.
+**Exploring high-performance concurrent FIFO data structures using modern C++, atomic synchronization, memory ordering, and cache-aware optimizations.**
 
 ## Overview
 
-This project explores the design and optimization of a bounded, lock-free Single-Producer Single-Consumer (SPSC) queue in modern C++.
+This project explores the design and optimization of a bounded Single-Producer Single-Consumer (SPSC) FIFO queue in modern C++.
 
-The objective is to understand how low-level implementation choices, CPU cache behavior, synchronization primitives, and memory ordering influence the latency and throughput of concurrent data structures.
+Starting from a basic circular buffer, successive implementations introduce atomic synchronization, acquire-release memory ordering, cursor caching, cache-line alignment, and optimized element access.
 
-Unlike conventional mutex-based queues, the SPSC queue uses atomic operations to coordinate communication between two concurrent threads without relying on traditional locking mechanisms.
+The focus is on understanding how concurrency primitives, CPU cache architecture, and low-level implementation choices influence the performance of latency-sensitive systems.
 
-The project also focuses on systematic performance evaluation, comparing different queue implementations and studying the effects of hardware-level optimizations.
+## Implementation Evolution
 
-## Architecture
+The project explores multiple implementations, each introducing a different optimization or design approach.
 
-The queue follows a producer-consumer architecture:
+### Fifo1 — Basic Circular FIFO
+**File:** `Fifo1.hpp`
 
-```text
-       Producer Thread
-              |
-              |  push()
-              v
-    +---------------------+
-    |                     |
-    |   SPSC Ring Buffer  |
-    |                     |
-    +---------------------+
-              |
-              |  pop()
-              v
-       Consumer Thread
-```
+- Implements a bounded circular buffer using preallocated storage and producer-consumer cursors.
+- Supports basic `push()` and `pop()` operations with FIFO ordering.
+- Uses placement new and explicit object destruction for element lifetime management.
 
-- **Producer:** Inserts elements into the bounded circular buffer.
-- **Consumer:** Retrieves elements while preserving FIFO ordering.
-- **Queue:** Coordinates concurrent access using atomic synchronization.
+**Limitation:** Ordinary non-atomic cursors make this implementation unsuitable for concurrent access.
 
-The implementation assumes exactly one producer and one consumer. Supporting multiple producers or consumers requires a different synchronization design.
+### Fifo2 — Atomic Synchronization
+**File:** `Fifo2.hpp`
 
-## Key Engineering Concepts
+- Introduces `std::atomic` cursors to eliminate unsynchronized concurrent accesses.
+- Explores atomic cursor operations and lock-free guarantees.
+- Highlights why merely replacing ordinary variables with atomics does not automatically produce a correct concurrent queue.
 
-### 1. Circular Buffer Design
+### Fifo3 — Memory Ordering
+**File:** `Fifo3.hpp`
 
-Implementing a bounded FIFO queue using a preallocated circular buffer.
+- Establishes a structured SPSC synchronization protocol using atomic cursors.
+- Introduces `memory_order_relaxed`, `memory_order_acquire`, and `memory_order_release`.
+- Uses acquire-release synchronization to safely publish constructed elements and communicate released buffer slots between threads.
 
-- Efficient insertion and removal.
-- Constant-time queue operations.
-- Avoiding dynamic memory allocation in the hot path.
-- Handling full and empty queue conditions.
+**Key concept:** C++ memory model and happens-before relationships.
 
-### 2. Lock-Free Synchronization
+### Fifo3a — Bounded Cursors
+**File:** `Fifo3a.hpp`
 
-Using C++ atomic primitives to coordinate producer and consumer threads without conventional mutex locking.
+- Explores bounded cursor values instead of monotonically increasing logical cursors.
+- Uses an additional sentinel slot to distinguish full and empty queue states.
+- Retains explicit acquire-release synchronization.
 
-- Atomic read/write cursors.
-- Safe publication of newly inserted elements.
-- Correct synchronization between concurrent threads.
-- Understanding lock-free versus wait-free progress guarantees.
+**Key concept:** Alternative ring-buffer representations and cursor overflow considerations.
 
-### 3. Memory Ordering
+### Fifo4 — Cursor Caching and Cache-Line Alignment
+**File:** `Fifo4.hpp`
 
-Exploring the C++ memory model and the role of atomic memory ordering in concurrent programming.
+- Caches the remote producer/consumer cursor to reduce unnecessary cross-thread atomic loads.
+- Uses `alignas(64)` to separate frequently modified cursor state onto different cache lines.
+- Reduces false sharing and unnecessary cache-coherence traffic.
 
-Key concepts:
+**Key concept:** CPU cache coherence, false sharing, and cache-aware concurrency.
 
-- `memory_order_relaxed`
-- `memory_order_acquire`
-- `memory_order_release`
-- Happens-before relationships.
-- Visibility and ordering of memory operations.
+### Fifo4a — Bitwise Indexing
+**File:** `Fifo4a.hpp`
 
-A major focus is understanding why acquire-release synchronization is required when publishing and consuming queue elements.
+- Builds upon Fifo4's cursor caching and cache-line alignment.
+- Requires power-of-two queue capacity.
+- Replaces modulo-based circular indexing with bitwise AND (`cursor & mask_`).
 
-### 4. Cache-Aware Optimization
+**Key concept:** Power-of-two ring buffers and efficient index calculation.
 
-Investigating how CPU cache architecture influences concurrent data structure performance.
+### Fifo4b — Bounded Cursors with Caching
+**File:** `Fifo4b.hpp`
 
-- Cache-line alignment using `alignas`.
-- False sharing between producer and consumer cursors.
-- Cache coherence and inter-core communication.
-- Reducing unnecessary cache-line invalidations.
-- Evaluating the effects of cursor caching.
+- Combines Fifo3a's bounded-cursor representation with Fifo4's cursor caching.
+- Retains sentinel-based full/empty detection and cache-line alignment.
 
-### 5. Performance Engineering
+**Key concept:** Combining alternative cursor representations with cache-aware optimizations.
 
-Evaluating different implementations through controlled benchmarking and profiling.
+### Fifo5 — RAII-Based Element Access
+**File:** `Fifo5.hpp`
 
-Metrics of interest:
+- Introduces RAII-based `pusher_t` and `popper_t` proxy objects for direct access to queue elements.
+- Publishes and releases elements through proxy destruction.
+- Introduces `ValueSizeTraits` to customize payload-copy sizes for suitable trivial types.
 
-- Operations per second.
-- Average operation latency.
-- P50, P99 and P99.9 latency.
-- CPU cycles per operation.
-- Cache misses and hardware performance counters.
+**Key concept:** RAII, object lifetime, direct buffer access, and reducing unnecessary memory copies.
 
-## Benchmarking
+### Fifo5a — Combining Optimizations
+**File:** `Fifo5a.hpp`
 
-The implementation is intended to be evaluated against multiple queue designs:
+- Combines Fifo5's RAII-based access with Fifo4a's power-of-two indexing.
+- Retains cursor caching, cache-line alignment, and customizable payload copying.
+
+### Fifo5b — Exploring std::atomic_ref
+**File:** `Fifo5b.hpp`
+
+- Explores `std::atomic_ref` for atomic operations on existing cursor objects instead of storing cursors directly as `std::atomic`.
+- Retains the optimized queue design while investigating alternative synchronization-state representation.
+
+**Key concept:** Atomic references and modern C++ concurrency.
+
+## Performance Evaluation
+
+The implementations can be evaluated against:
 
 | Implementation | Purpose |
 |---|---|
 | Mutex-based queue | Conventional synchronization baseline |
 | Custom SPSC queue | Primary implementation |
-| `boost::lockfree::spsc_queue` | Established lock-free implementation |
-| `rigtorp::SPSCQueue` | Alternative optimized SPSC implementation |
+| Boost.Lockfree SPSC | Established lock-free comparison |
+| rigtorp::SPSCQueue | Optimized SPSC comparison |
 
-The benchmarking framework will evaluate the impact of queue capacity, payload size, thread placement, and synchronization strategy.
+**Metrics of interest:**
+- Throughput (operations/second).
+- Average, P50, P99 and P99.9 latency.
+- CPU cycles per operation.
+- Cache misses and hardware performance counters.
 
-### Benchmarking Methodology
+Linux `perf` can be used for hardware-level profiling.
 
-To obtain meaningful performance measurements:
+## Correctness and Testing
 
-- Use optimized Release builds.
-- Perform warm-up iterations before measurements.
-- Pin producer and consumer threads to CPU cores where appropriate.
-- Separate correctness testing from performance measurement.
-- Repeat benchmark runs and report statistical summaries.
-- Record CPU model, compiler, operating system, and build flags.
-
-Linux `perf` can be used to investigate hardware-level performance characteristics.
-
-Example profiling command:
-
-```bash
-perf stat -e cycles,instructions,cache-misses,branches,branch-misses \
-    ./build/benchmark
-```
-
-## Correctness and Reliability
-
-Performance optimizations must preserve correctness under concurrent execution.
-
-The testing strategy includes:
-
-- Unit tests for insertion and removal.
-- FIFO ordering validation.
-- Empty and full queue boundary conditions.
+- FIFO ordering and full/empty boundary conditions.
 - Long-running producer-consumer stress tests.
-- Sequence-number validation to detect lost, duplicated, or reordered elements.
-- ThreadSanitizer-based concurrency testing.
-- AddressSanitizer and UndefinedBehaviorSanitizer testing.
-
-## Build and Run
-
-### Requirements
-
-- C++20-compatible compiler (GCC or Clang).
-- CMake.
-- Linux environment recommended.
-- GoogleTest for unit testing, if enabled.
-- Boost and rigtorp queue implementations for optional benchmarking comparisons.
-
-### Build
-
-```bash
-git clone <repository-url>
-cd <repository-name>
-
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-```
-
-### Run Tests
-
-```bash
-ctest --test-dir build --output-on-failure
-```
-
-### Run Benchmarks
-
-```bash
-./build/benchmark
-```
-
-*The commands above describe the intended CMake workflow and should be aligned with the final executable and test targets.*
-
-## Project Structure
-
-```text
-.
-├── include/
-│   └── spsc_queue.hpp
-├── src/
-│   ├── main.cpp
-│   └── benchmark.cpp
-├── tests/
-│   └── spsc_queue_test.cpp
-├── benchmarks/
-│   └── benchmark_comparison.cpp
-├── CMakeLists.txt
-└── README.md
-```
-
-## Applications
-
-SPSC queues are useful building blocks in applications where data is transferred between dedicated producer and consumer threads.
-
-Potential applications include:
-
-- Low-latency market data processing.
-- Concurrent event-processing pipelines.
-- Inter-thread communication in trading systems.
-- High-throughput message processing.
-- Real-time data acquisition systems.
-
-For example, a market-data handler can publish incoming events to a queue while a dedicated consumer thread updates an order book.
+- Sequence-number validation.
+- ThreadSanitizer and AddressSanitizer.
+- UndefinedBehaviorSanitizer.
